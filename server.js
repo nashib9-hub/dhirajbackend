@@ -3,6 +3,8 @@ const express = require('express');
 const cors = require('cors');
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
+const multer = require('multer');
+const cloudinary = require('cloudinary').v2;
 
 const app = express();
 
@@ -24,6 +26,32 @@ process.on('unhandledRejection', (err) => {
 process.on('uncaughtException', (err) => {
     console.error('Uncaught Exception:', err);
 });
+
+// Cloudinary configuration
+cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET,
+    secure: true
+});
+
+const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024 } // 5 MB
+});
+
+function uploadBufferToCloudinary(buffer, folder = 'dhiraj-portfolio') {
+    return new Promise((resolve, reject) => {
+        const stream = cloudinary.uploader.upload_stream(
+            { folder, resource_type: 'image' },
+            (err, result) => {
+                if (err) return reject(err);
+                return resolve(result);
+            }
+        );
+        stream.end(buffer);
+    });
+}
 
 // CORS configuration for local dev + GitHub Pages / custom domain
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
@@ -106,6 +134,23 @@ app.post('/api/login', (req, res) => {
 
     const token = jwt.sign({ sub: ADMIN_ID, role: 'admin' }, JWT_SECRET, { expiresIn: '12h' });
     return res.json({ token });
+});
+
+// Admin: upload image -> { url, publicId }
+app.post('/api/upload', requireAdmin, upload.single('image'), async (req, res) => {
+    if (!req.file) {
+        return res.status(400).json({ message: 'Image file is required.' });
+    }
+    try {
+        const uploaded = await uploadBufferToCloudinary(req.file.buffer);
+        return res.status(201).json({
+            url: uploaded.secure_url,
+            publicId: uploaded.public_id
+        });
+    } catch (err) {
+        console.error('POST /api/upload error:', err);
+        return res.status(500).json({ message: 'Cloudinary upload failed.' });
+    }
 });
 
 // Public: list items by section
