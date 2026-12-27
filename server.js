@@ -37,13 +37,13 @@ cloudinary.config({
 
 const upload = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: 5 * 1024 * 1024 } // 5 MB
+    limits: { fileSize: 100 * 1024 * 1024 } // 100 MB (supports images & videos)
 });
 
-function uploadBufferToCloudinary(buffer, folder = 'dhiraj-portfolio') {
+function uploadBufferToCloudinary(buffer, folder = 'dhiraj-portfolio', resourceType = 'auto') {
     return new Promise((resolve, reject) => {
         const stream = cloudinary.uploader.upload_stream(
-            { folder, resource_type: 'image' },
+            { folder, resource_type: resourceType },
             (err, result) => {
                 if (err) return reject(err);
                 return resolve(result);
@@ -79,9 +79,12 @@ const itemSchema = new mongoose.Schema({
     section: { type: String, enum: VALID_SECTIONS, required: true, index: true },
     title_en: { type: String, required: true, trim: true },
     title_ne: { type: String, required: true, trim: true },
+    caption_en: { type: String, default: '', trim: true },
+    caption_ne: { type: String, default: '', trim: true },
     description_en: { type: String, default: '', trim: true },
     description_ne: { type: String, default: '', trim: true },
     imageUrl: { type: String, default: '', trim: true },
+    videoUrl: { type: String, default: '', trim: true },
     link: { type: String, default: '', trim: true },
     sub_en: { type: String, default: '', trim: true },
     extra: {
@@ -117,7 +120,7 @@ function requireAdmin(req, res, next) {
     }
 }
 
-// Health check
+// Health check (for Render + cron-job.org)
 app.get('/api/health', (req, res) => {
     const dbConnected = mongoose.connection.readyState === 1;
     res.json({ ok: true, service: 'portfolio-backend', dbConnected });
@@ -136,16 +139,43 @@ app.post('/api/login', (req, res) => {
     return res.json({ token });
 });
 
-// Admin: upload image -> { url, publicId }
-app.post('/api/upload', requireAdmin, upload.single('image'), async (req, res) => {
-    if (!req.file) {
-        return res.status(400).json({ message: 'Image file is required.' });
+// Admin: upload image or video -> { url, publicId, resourceType }
+const mediaUpload = upload.fields([
+    { name: 'image', maxCount: 1 },
+    { name: 'video', maxCount: 1 },
+    { name: 'file', maxCount: 1 }
+]);
+
+app.post('/api/upload', requireAdmin, (req, res, next) => {
+    mediaUpload(req, res, (err) => {
+        if (err) {
+            return res.status(400).json({ message: err.message || 'Invalid upload file.' });
+        }
+        return next();
+    });
+}, async (req, res) => {
+    const file =
+        req.files?.image?.[0] ||
+        req.files?.video?.[0] ||
+        req.files?.file?.[0];
+
+    if (!file) {
+        return res.status(400).json({ message: 'Media file is required.' });
     }
+
+    const isVideo = file.mimetype.startsWith('video/');
+    const isImage = file.mimetype.startsWith('image/');
+    if (!isVideo && !isImage) {
+        return res.status(400).json({ message: 'Only image or video files are allowed.' });
+    }
+
     try {
-        const uploaded = await uploadBufferToCloudinary(req.file.buffer);
+        const resourceType = isVideo ? 'video' : 'image';
+        const uploaded = await uploadBufferToCloudinary(file.buffer, 'dhiraj-portfolio', resourceType);
         return res.status(201).json({
             url: uploaded.secure_url,
-            publicId: uploaded.public_id
+            publicId: uploaded.public_id,
+            resourceType
         });
     } catch (err) {
         console.error('POST /api/upload error:', err);
@@ -168,6 +198,26 @@ app.get('/api/items/:section', async (req, res) => {
     }
 });
 
+function buildItemPayload(body, includeSection = false) {
+    const payload = {
+        title_en: String(body?.title_en || '').trim(),
+        title_ne: String(body?.title_ne || '').trim(),
+        caption_en: String(body?.caption_en || '').trim(),
+        caption_ne: String(body?.caption_ne || '').trim(),
+        description_en: String(body?.description_en || '').trim(),
+        description_ne: String(body?.description_ne || '').trim(),
+        imageUrl: String(body?.imageUrl || '').trim(),
+        videoUrl: String(body?.videoUrl || '').trim(),
+        link: String(body?.link || '').trim(),
+        sub_en: String(body?.sub_en || '').trim(),
+        extra: { icon: String(body?.extra?.icon || '').trim() }
+    };
+    if (includeSection && body?.section) {
+        payload.section = String(body.section).trim();
+    }
+    return payload;
+}
+
 // Admin: create item
 app.post('/api/items', requireAdmin, async (req, res) => {
     const section = String(req.body?.section || '').trim();
@@ -175,17 +225,7 @@ app.post('/api/items', requireAdmin, async (req, res) => {
         return res.status(400).json({ message: 'Invalid section.' });
     }
     try {
-        const created = await Item.create({
-            section,
-            title_en: String(req.body?.title_en || '').trim(),
-            title_ne: String(req.body?.title_ne || '').trim(),
-            description_en: String(req.body?.description_en || '').trim(),
-            description_ne: String(req.body?.description_ne || '').trim(),
-            imageUrl: String(req.body?.imageUrl || '').trim(),
-            link: String(req.body?.link || '').trim(),
-            sub_en: String(req.body?.sub_en || '').trim(),
-            extra: { icon: String(req.body?.extra?.icon || '').trim() }
-        });
+        const created = await Item.create(buildItemPayload({ ...req.body, section }, true));
         return res.status(201).json(created);
     } catch (err) {
         console.error('POST /api/items error:', err);
@@ -204,17 +244,7 @@ app.put('/api/items/:id', requireAdmin, async (req, res) => {
         return res.status(400).json({ message: 'Invalid section.' });
     }
 
-    const update = {
-        ...(section ? { section } : {}),
-        title_en: String(req.body?.title_en || '').trim(),
-        title_ne: String(req.body?.title_ne || '').trim(),
-        description_en: String(req.body?.description_en || '').trim(),
-        description_ne: String(req.body?.description_ne || '').trim(),
-        imageUrl: String(req.body?.imageUrl || '').trim(),
-        link: String(req.body?.link || '').trim(),
-        sub_en: String(req.body?.sub_en || '').trim(),
-        extra: { icon: String(req.body?.extra?.icon || '').trim() }
-    };
+    const update = buildItemPayload({ ...req.body, section }, Boolean(section));
 
     try {
         const updated = await Item.findByIdAndUpdate(id, update, { new: true, runValidators: true });
