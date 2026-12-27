@@ -17,6 +17,14 @@ if (!MONGODB_URI || !JWT_SECRET || !ADMIN_ID || !ADMIN_PASSWORD) {
     process.exit(1);
 }
 
+process.on('unhandledRejection', (err) => {
+    console.error('Unhandled Rejection:', err);
+});
+
+process.on('uncaughtException', (err) => {
+    console.error('Uncaught Exception:', err);
+});
+
 // CORS configuration for local dev + GitHub Pages / custom domain
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
     .split(',')
@@ -83,7 +91,8 @@ function requireAdmin(req, res, next) {
 
 // Health check
 app.get('/api/health', (req, res) => {
-    res.json({ ok: true, service: 'portfolio-backend' });
+    const dbConnected = mongoose.connection.readyState === 1;
+    res.json({ ok: true, service: 'portfolio-backend', dbConnected });
 });
 
 // Admin login -> { token }
@@ -232,13 +241,14 @@ app.delete('/api/messages/:id', requireAdmin, async (req, res) => {
     }
 });
 
+// Bind port first so Render detects the web service immediately
+app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server running on port ${PORT}`);
+});
+
+// Connect to MongoDB Atlas in the background
 mongoose.connect(MONGODB_URI)
-    .then(() => {
-        app.listen(PORT, () => {
-            console.log(`Server running on port ${PORT}`);
-        });
-    })
+    .then(() => console.log('MongoDB connected'))
     .catch(err => {
         console.error('MongoDB connection error:', err);
-        process.exit(1);
     });
