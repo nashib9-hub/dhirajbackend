@@ -1,0 +1,244 @@
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
+
+const app = express();
+
+const PORT = process.env.PORT || 10000;
+const MONGODB_URI = process.env.MONGODB_URI;
+const JWT_SECRET = process.env.JWT_SECRET;
+const ADMIN_ID = process.env.ADMIN_ID;
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
+
+if (!MONGODB_URI || !JWT_SECRET || !ADMIN_ID || !ADMIN_PASSWORD) {
+    console.error('Missing required env vars: MONGODB_URI, JWT_SECRET, ADMIN_ID, ADMIN_PASSWORD');
+    process.exit(1);
+}
+
+// CORS configuration for local dev + GitHub Pages / custom domain
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map(origin => origin.trim())
+    .filter(Boolean);
+
+app.use(cors({
+    origin(origin, callback) {
+        if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+            return callback(null, true);
+        }
+        return callback(new Error('Not allowed by CORS'));
+    },
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization']
+}));
+
+app.use(express.json({ limit: '1mb' }));
+
+// Schemas matching script.js payloads
+const VALID_SECTIONS = ['home', 'about', 'leadership', 'fellowships', 'projects', 'casestudy', 'contact'];
+
+const itemSchema = new mongoose.Schema({
+    section: { type: String, enum: VALID_SECTIONS, required: true, index: true },
+    title_en: { type: String, required: true, trim: true },
+    title_ne: { type: String, required: true, trim: true },
+    description_en: { type: String, default: '', trim: true },
+    description_ne: { type: String, default: '', trim: true },
+    imageUrl: { type: String, default: '', trim: true },
+    link: { type: String, default: '', trim: true },
+    sub_en: { type: String, default: '', trim: true },
+    extra: {
+        icon: { type: String, default: '', trim: true }
+    }
+}, { timestamps: true });
+
+const messageSchema = new mongoose.Schema({
+    name: { type: String, required: true, trim: true },
+    email: { type: String, required: true, trim: true },
+    message: { type: String, required: true, trim: true }
+}, { timestamps: true });
+
+const Item = mongoose.model('Item', itemSchema);
+const Message = mongoose.model('Message', messageSchema);
+
+// Auth middleware
+function requireAdmin(req, res, next) {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) {
+        return res.status(401).json({ message: 'Missing authorization token.' });
+    }
+    try {
+        const payload = jwt.verify(token, JWT_SECRET);
+        if (payload.role !== 'admin') {
+            return res.status(403).json({ message: 'Forbidden.' });
+        }
+        req.admin = payload;
+        return next();
+    } catch {
+        return res.status(401).json({ message: 'Invalid or expired token.' });
+    }
+}
+
+// Health check
+app.get('/api/health', (req, res) => {
+    res.json({ ok: true, service: 'portfolio-backend' });
+});
+
+// Admin login -> { token }
+app.post('/api/login', (req, res) => {
+    const id = String(req.body?.id || '').trim();
+    const password = String(req.body?.password || '');
+
+    if (id !== ADMIN_ID || password !== ADMIN_PASSWORD) {
+        return res.status(401).json({ message: 'Invalid Admin ID or Password.' });
+    }
+
+    const token = jwt.sign({ sub: ADMIN_ID, role: 'admin' }, JWT_SECRET, { expiresIn: '12h' });
+    return res.json({ token });
+});
+
+// Public: list items by section
+app.get('/api/items/:section', async (req, res) => {
+    const { section } = req.params;
+    if (!VALID_SECTIONS.includes(section)) {
+        return res.status(400).json({ message: 'Invalid section.' });
+    }
+    try {
+        const items = await Item.find({ section }).sort({ createdAt: 1 }).lean();
+        return res.json(items);
+    } catch (err) {
+        console.error('GET /api/items/:section error:', err);
+        return res.status(500).json({ message: 'Failed to load items.' });
+    }
+});
+
+// Admin: create item
+app.post('/api/items', requireAdmin, async (req, res) => {
+    const section = String(req.body?.section || '').trim();
+    if (!VALID_SECTIONS.includes(section)) {
+        return res.status(400).json({ message: 'Invalid section.' });
+    }
+    try {
+        const created = await Item.create({
+            section,
+            title_en: String(req.body?.title_en || '').trim(),
+            title_ne: String(req.body?.title_ne || '').trim(),
+            description_en: String(req.body?.description_en || '').trim(),
+            description_ne: String(req.body?.description_ne || '').trim(),
+            imageUrl: String(req.body?.imageUrl || '').trim(),
+            link: String(req.body?.link || '').trim(),
+            sub_en: String(req.body?.sub_en || '').trim(),
+            extra: { icon: String(req.body?.extra?.icon || '').trim() }
+        });
+        return res.status(201).json(created);
+    } catch (err) {
+        console.error('POST /api/items error:', err);
+        return res.status(400).json({ message: 'Failed to create item.' });
+    }
+});
+
+// Admin: update item
+app.put('/api/items/:id', requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+        return res.status(400).json({ message: 'Invalid item ID.' });
+    }
+    const section = req.body?.section ? String(req.body.section).trim() : undefined;
+    if (section && !VALID_SECTIONS.includes(section)) {
+        return res.status(400).json({ message: 'Invalid section.' });
+    }
+
+    const update = {
+        ...(section ? { section } : {}),
+        title_en: String(req.body?.title_en || '').trim(),
+        title_ne: String(req.body?.title_ne || '').trim(),
+        description_en: String(req.body?.description_en || '').trim(),
+        description_ne: String(req.body?.description_ne || '').trim(),
+        imageUrl: String(req.body?.imageUrl || '').trim(),
+        link: String(req.body?.link || '').trim(),
+        sub_en: String(req.body?.sub_en || '').trim(),
+        extra: { icon: String(req.body?.extra?.icon || '').trim() }
+    };
+
+    try {
+        const updated = await Item.findByIdAndUpdate(id, update, { new: true, runValidators: true });
+        if (!updated) return res.status(404).json({ message: 'Item not found.' });
+        return res.json(updated);
+    } catch (err) {
+        console.error('PUT /api/items/:id error:', err);
+        return res.status(400).json({ message: 'Failed to update item.' });
+    }
+});
+
+// Admin: delete item
+app.delete('/api/items/:id', requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+        return res.status(400).json({ message: 'Invalid item ID.' });
+    }
+    try {
+        const deleted = await Item.findByIdAndDelete(id);
+        if (!deleted) return res.status(404).json({ message: 'Item not found.' });
+        return res.json({ deleted: true, id });
+    } catch (err) {
+        console.error('DELETE /api/items/:id error:', err);
+        return res.status(500).json({ message: 'Failed to delete item.' });
+    }
+});
+
+// Public: submit visitor message
+app.post('/api/messages', async (req, res) => {
+    const name = String(req.body?.name || '').trim();
+    const email = String(req.body?.email || '').trim();
+    const message = String(req.body?.message || '').trim();
+    if (!name || !email || !message) {
+        return res.status(400).json({ message: 'Name, email, and message are required.' });
+    }
+    try {
+        const saved = await Message.create({ name, email, message });
+        return res.status(201).json(saved);
+    } catch (err) {
+        console.error('POST /api/messages error:', err);
+        return res.status(500).json({ message: 'Failed to save message.' });
+    }
+});
+
+// Admin: list visitor messages
+app.get('/api/messages', requireAdmin, async (req, res) => {
+    try {
+        const messages = await Message.find().sort({ createdAt: -1 }).lean();
+        return res.json(messages);
+    } catch (err) {
+        console.error('GET /api/messages error:', err);
+        return res.status(500).json({ message: 'Failed to load messages.' });
+    }
+});
+
+// Admin: delete visitor message
+app.delete('/api/messages/:id', requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+        return res.status(400).json({ message: 'Invalid message ID.' });
+    }
+    try {
+        const deleted = await Message.findByIdAndDelete(id);
+        if (!deleted) return res.status(404).json({ message: 'Message not found.' });
+        return res.json({ deleted: true, id });
+    } catch (err) {
+        console.error('DELETE /api/messages/:id error:', err);
+        return res.status(500).json({ message: 'Failed to delete message.' });
+    }
+});
+
+mongoose.connect(MONGODB_URI)
+    .then(() => {
+        app.listen(PORT, () => {
+            console.log(`Server running on port ${PORT}`);
+        });
+    })
+    .catch(err => {
+        console.error('MongoDB connection error:', err);
+        process.exit(1);
+    });
