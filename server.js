@@ -27,7 +27,6 @@ process.on('uncaughtException', (err) => {
     console.error('Uncaught Exception:', err);
 });
 
-// Cloudinary configuration
 cloudinary.config({
     cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
     api_key: process.env.CLOUDINARY_API_KEY,
@@ -37,7 +36,7 @@ cloudinary.config({
 
 const upload = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: 100 * 1024 * 1024 } // 100 MB (supports images & videos)
+    limits: { fileSize: 100 * 1024 * 1024 }
 });
 
 function uploadBufferToCloudinary(buffer, folder = 'dhiraj-portfolio', resourceType = 'auto') {
@@ -53,7 +52,6 @@ function uploadBufferToCloudinary(buffer, folder = 'dhiraj-portfolio', resourceT
     });
 }
 
-// CORS configuration for local dev + GitHub Pages / custom domain
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
     .split(',')
     .map(origin => origin.trim())
@@ -72,7 +70,6 @@ app.use(cors({
 
 app.use(express.json({ limit: '1mb' }));
 
-// Schemas matching script.js payloads
 const VALID_SECTIONS = ['home', 'about', 'leadership', 'fellowships', 'projects', 'casestudy', 'contact'];
 
 const itemSchema = new mongoose.Schema({
@@ -122,7 +119,6 @@ const Item = mongoose.model('Item', itemSchema);
 const Message = mongoose.model('Message', messageSchema);
 const SiteProfile = mongoose.model('SiteProfile', profileSchema);
 
-// Auth middleware
 function requireAdmin(req, res, next) {
     const authHeader = req.headers.authorization || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -141,13 +137,11 @@ function requireAdmin(req, res, next) {
     }
 }
 
-// Health check (for Render + cron-job.org)
 app.get('/api/health', (req, res) => {
     const dbConnected = mongoose.connection.readyState === 1;
     res.json({ ok: true, service: 'portfolio-backend', dbConnected });
 });
 
-// Admin login -> { token }
 app.post('/api/login', (req, res) => {
     const id = String(req.body?.id || '').trim();
     const password = String(req.body?.password || '');
@@ -160,7 +154,6 @@ app.post('/api/login', (req, res) => {
     return res.json({ token });
 });
 
-// Admin: upload image or video -> { url, publicId, resourceType }
 const mediaUpload = upload.fields([
     { name: 'image', maxCount: 1 },
     { name: 'video', maxCount: 1 },
@@ -204,7 +197,6 @@ app.post('/api/upload', requireAdmin, (req, res, next) => {
     }
 });
 
-// Public: get site profile, individual info fields, card overrides & hidden keys
 app.get('/api/profile', async (req, res) => {
     try {
         const doc = await SiteProfile.findOne({ key: 'main' }).lean();
@@ -215,7 +207,6 @@ app.get('/api/profile', async (req, res) => {
     }
 });
 
-// Admin: update site profile, individual info fields, card overrides & hidden keys
 app.put('/api/profile', requireAdmin, async (req, res) => {
     const b = req.body || {};
     const update = {
@@ -254,7 +245,6 @@ app.put('/api/profile', requireAdmin, async (req, res) => {
     }
 });
 
-// Public: list items by section
 app.get('/api/items/:section', async (req, res) => {
     const { section } = req.params;
     if (!VALID_SECTIONS.includes(section)) {
@@ -289,7 +279,6 @@ function buildItemPayload(body, includeSection = false) {
     return payload;
 }
 
-// Admin: create item
 app.post('/api/items', requireAdmin, async (req, res) => {
     const section = String(req.body?.section || '').trim();
     if (!VALID_SECTIONS.includes(section)) {
@@ -304,7 +293,6 @@ app.post('/api/items', requireAdmin, async (req, res) => {
     }
 });
 
-// Admin: update item
 app.put('/api/items/:id', requireAdmin, async (req, res) => {
     const { id } = req.params;
     if (!mongoose.isValidObjectId(id)) {
@@ -327,7 +315,6 @@ app.put('/api/items/:id', requireAdmin, async (req, res) => {
     }
 });
 
-// Admin: delete item
 app.delete('/api/items/:id', requireAdmin, async (req, res) => {
     const { id } = req.params;
     if (!mongoose.isValidObjectId(id)) {
@@ -343,7 +330,6 @@ app.delete('/api/items/:id', requireAdmin, async (req, res) => {
     }
 });
 
-// Public: submit visitor message
 app.post('/api/messages', async (req, res) => {
     const name = String(req.body?.name || '').trim();
     const email = String(req.body?.email || '').trim();
@@ -360,7 +346,6 @@ app.post('/api/messages', async (req, res) => {
     }
 });
 
-// Admin: list visitor messages
 app.get('/api/messages', requireAdmin, async (req, res) => {
     try {
         const messages = await Message.find().sort({ createdAt: -1 }).lean();
@@ -371,7 +356,6 @@ app.get('/api/messages', requireAdmin, async (req, res) => {
     }
 });
 
-// Admin: delete visitor message
 app.delete('/api/messages/:id', requireAdmin, async (req, res) => {
     const { id } = req.params;
     if (!mongoose.isValidObjectId(id)) {
@@ -387,15 +371,12 @@ app.delete('/api/messages/:id', requireAdmin, async (req, res) => {
     }
 });
 
-// Bind port first so Render detects the web service immediately
 app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on port ${PORT}`);
 });
 
-// Connect to MongoDB Atlas in the background
 mongoose.connect(MONGODB_URI)
     .then(() => console.log('MongoDB connected'))
     .catch(err => {
         console.error('MongoDB connection error:', err);
     });
-```[cite: 5]
