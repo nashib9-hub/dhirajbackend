@@ -98,8 +98,29 @@ const messageSchema = new mongoose.Schema({
     message: { type: String, required: true, trim: true }
 }, { timestamps: true });
 
+const infoFieldSchema = new mongoose.Schema({
+    key: { type: String, required: true, trim: true },
+    icon: { type: String, default: 'fa-solid fa-circle-info', trim: true },
+    label_en: { type: String, default: '', trim: true },
+    label_ne: { type: String, default: '', trim: true },
+    value_en: { type: String, default: '', trim: true },
+    value_ne: { type: String, default: '', trim: true },
+    isHeader: { type: Boolean, default: false },
+    isRole: { type: Boolean, default: false }
+}, { _id: false });
+
+const profileSchema = new mongoose.Schema({
+    key: { type: String, unique: true, default: 'main' },
+    email: { type: String, default: '' },
+    photoUrl: { type: String, default: '' },
+    infoFields: { type: [infoFieldSchema], default: [] },
+    cardOverrides: { type: mongoose.Schema.Types.Mixed, default: {} },
+    hiddenKeys: { type: [String], default: [] }
+}, { timestamps: true });
+
 const Item = mongoose.model('Item', itemSchema);
 const Message = mongoose.model('Message', messageSchema);
+const SiteProfile = mongoose.model('SiteProfile', profileSchema);
 
 // Auth middleware
 function requireAdmin(req, res, next) {
@@ -180,6 +201,56 @@ app.post('/api/upload', requireAdmin, (req, res, next) => {
     } catch (err) {
         console.error('POST /api/upload error:', err);
         return res.status(500).json({ message: 'Cloudinary upload failed.' });
+    }
+});
+
+// Public: get site profile, individual info fields, card overrides & hidden keys
+app.get('/api/profile', async (req, res) => {
+    try {
+        const doc = await SiteProfile.findOne({ key: 'main' }).lean();
+        return res.json(doc || { key: 'main', infoFields: [], cardOverrides: {}, hiddenKeys: [] });
+    } catch (err) {
+        console.error('GET /api/profile error:', err);
+        return res.status(500).json({ message: 'Failed to load profile.' });
+    }
+});
+
+// Admin: update site profile, individual info fields, card overrides & hidden keys
+app.put('/api/profile', requireAdmin, async (req, res) => {
+    const b = req.body || {};
+    const update = {
+        email: String(b.email || '').trim(),
+        photoUrl: String(b.photoUrl || '').trim(),
+        infoFields: Array.isArray(b.infoFields)
+            ? b.infoFields.map(f => ({
+                key: String(f?.key || '').trim(),
+                icon: String(f?.icon || 'fa-solid fa-circle-info').trim(),
+                label_en: String(f?.label_en || '').trim(),
+                label_ne: String(f?.label_ne || '').trim(),
+                value_en: String(f?.value_en || '').trim(),
+                value_ne: String(f?.value_ne || '').trim(),
+                isHeader: Boolean(f?.isHeader),
+                isRole: Boolean(f?.isRole)
+            })).filter(f => f.key)
+            : [],
+        cardOverrides: (b.cardOverrides && typeof b.cardOverrides === 'object' && !Array.isArray(b.cardOverrides))
+            ? b.cardOverrides
+            : {},
+        hiddenKeys: Array.isArray(b.hiddenKeys)
+            ? b.hiddenKeys.map(k => String(k).trim()).filter(Boolean)
+            : []
+    };
+
+    try {
+        const saved = await SiteProfile.findOneAndUpdate(
+            { key: 'main' },
+            { $set: update },
+            { upsert: true, new: true, setDefaultsOnInsert: true }
+        );
+        return res.json(saved);
+    } catch (err) {
+        console.error('PUT /api/profile error:', err);
+        return res.status(400).json({ message: 'Failed to update profile.' });
     }
 });
 
@@ -327,3 +398,4 @@ mongoose.connect(MONGODB_URI)
     .catch(err => {
         console.error('MongoDB connection error:', err);
     });
+```[cite: 5]
